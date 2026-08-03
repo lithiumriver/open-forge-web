@@ -227,6 +227,18 @@ describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
     });
   });
 
+  it("preserves a wrapped { usage: TokenUsage } unchanged (does not zero it via extractUsage)", () => {
+    // Regression guard for the hasUsageProp branch: a neutral TokenUsage
+    // nested under `.usage` (camelCase fields) must NOT be handed to
+    // `extractUsage`, which only understands the raw SDK's snake_case
+    // `Usage` shape and would silently zero every field.
+    const wrapped = { usage: usage({ totalTokens: 999, inputTokens: 321 }) };
+    expect(normalizeUsage(wrapped)).toMatchObject({
+      totalTokens: 999,
+      inputTokens: 321,
+    });
+  });
+
   it("meterAnthropicUsage attributes a response's usage to the acting user", async () => {
     const user = { id: "user-a", isAdmin: false };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
