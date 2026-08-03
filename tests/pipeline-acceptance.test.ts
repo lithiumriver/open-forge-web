@@ -67,6 +67,7 @@ vi.mock("@/lib/anthropic", async (importOriginal) => {
 
 import { POST as decomposeApprove } from "@/app/api/projects/[id]/decompose/approve/route";
 import { POST as decomposeGenerate } from "@/app/api/projects/[id]/decompose/generate/route";
+import { resetLlmProvider } from "@/lib/llm";
 import {
   assertDecomposeApproved,
   DecomposeNotApprovedError,
@@ -218,6 +219,12 @@ function created(): Array<{ kind: string; name: string; version: number }> {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "sk-ant-test-key";
+  // `lib/pipeline/generate.ts` now goes through `lib/llm`'s provider-neutral facade;
+  // select the real anthropic adapter so it drives the SAME mocked `@/lib/anthropic`
+  // stream (above) rather than the raw factory (which throws when `LLM_PROVIDER` is
+  // unset).
+  process.env.LLM_PROVIDER = "anthropic";
+  resetLlmProvider();
   authMock.mockResolvedValue(USER_A);
   artifacts = [];
   approvals = { decompose: null };

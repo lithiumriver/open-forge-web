@@ -1,12 +1,10 @@
 import "server-only";
 
-import type Anthropic from "@anthropic-ai/sdk";
-
-import { classifyAnthropicError, streamMessage } from "@/lib/anthropic";
+import { classifyLlmError, getLlmProvider } from "@/lib/llm";
 import { PrdNotFoundError } from "@/lib/prd/errors";
 import { getCurrentArtifact, saveArtifact } from "@/lib/projects/artifacts";
 import type { ActingUser } from "@/lib/usage";
-import { meterAnthropicUsage } from "@/lib/usage";
+import { meterLlmUsage } from "@/lib/usage";
 
 import { parseDecomposition } from "./parse";
 import { DECOMPOSE_GENERATE_KIND, buildDecompositionRequest } from "./prompt";
@@ -35,23 +33,13 @@ import { DECOMPOSE_GENERATE_KIND, buildDecompositionRequest } from "./prompt";
  *
  * ## Metering
  *
- * `meterAnthropicUsage` runs on a COMPLETED generation, before the parse/save — the
+ * `meterLlmUsage` runs on a COMPLETED generation, before the parse/save — the
  * tokens were spent whether or not the persistence that follows succeeds.
  *
  * Ownership (404), the approval gate (`assertPrdApproved`, 409) and the usage limit
  * (429) are gates the ROUTE runs before any of this — before a single token is
  * generated, exactly as `POST /api/projects/:id/prd/generate` does.
  */
-
-/** Concatenate the text blocks of a final message (thinking blocks excluded). */
-function textOf(message: Anthropic.Messages.Message): string {
-  return message.content
-    .filter(
-      (block): block is Anthropic.Messages.TextBlock => block.type === "text",
-    )
-    .map((block) => block.text)
-    .join("");
-}
 
 /** Input to {@link streamDecompositionGeneration}. */
 export interface StreamDecompositionInput {
@@ -95,7 +83,8 @@ export function streamDecompositionGeneration(
   const request = buildDecompositionRequest(prd);
   const encoder = new TextEncoder();
 
-  let stream: ReturnType<typeof streamMessage> | undefined;
+  let stream:
+    ReturnType<ReturnType<typeof getLlmProvider>["streamMessage"]> | undefined;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -120,24 +109,21 @@ export function streamDecompositionGeneration(
       signal?.addEventListener("abort", abortUpstream, { once: true });
 
       try {
-        stream = streamMessage(request);
+        stream = getLlmProvider().streamMessage(request);
 
         for await (const event of stream) {
-          if (
-            event.type === "content_block_delta" &&
-            event.delta.type === "text_delta"
-          ) {
-            partial += event.delta.text;
-            send("delta", { text: event.delta.text });
+          if (event.type === "text_delta") {
+            partial += event.text;
+            send("delta", { text: event.text });
           }
         }
 
         const message = await stream.finalMessage();
-        const content = textOf(message) || partial;
+        const content = message.text || partial;
 
         // Metered first: the tokens are spent regardless of what the parse/save below
         // do. Only a COMPLETED generation gets here.
-        const metered = await meterAnthropicUsage(user, message, {
+        const metered = await meterLlmUsage(user, message.usage, {
           model: message.model,
           kind: DECOMPOSE_GENERATE_KIND,
           requestId: message.id,
@@ -175,7 +161,7 @@ export function streamDecompositionGeneration(
 
         send("done", {
           messageId: message.id,
-          stopReason: message.stop_reason,
+          stopReason: message.stopReason,
           usage: { totalTokens: metered.totalTokens },
           vision: {
             artifactId: visionArtifact.id,
@@ -190,7 +176,7 @@ export function streamDecompositionGeneration(
         if (signal?.aborted) {
           return; // the client left; there is no one to send an error to
         }
-        const failure = classifyAnthropicError(err);
+        const failure = classifyLlmError(err);
         send("error", {
           code: failure.kind,
           message: failure.message,

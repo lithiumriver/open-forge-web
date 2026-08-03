@@ -1,7 +1,7 @@
 import "server-only";
 
-import type { MessageRequest } from "@/lib/anthropic";
 import { loadForgeSkill, type ForgeSkillName } from "@/lib/forge";
+import type { LlmRequest } from "@/lib/llm";
 
 import { InvalidDecompositionError } from "./errors";
 
@@ -60,7 +60,7 @@ export const DECOMPOSE_INSTRUCTION =
  * @throws {@link InvalidDecompositionError} (400) when the PRD body is empty — there
  *   is nothing to decompose.
  */
-export function buildDecompositionRequest(prd: string): MessageRequest {
+export function buildDecompositionRequest(prd: string): LlmRequest {
   if (prd.trim().length === 0) {
     throw new InvalidDecompositionError(
       "The approved PRD is empty; there is nothing to decompose.",

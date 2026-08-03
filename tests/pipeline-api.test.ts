@@ -68,6 +68,7 @@ import { GET as decomposeGet } from "@/app/api/projects/[id]/decompose/route";
 import { POST as approveRoute } from "@/app/api/projects/[id]/decompose/approve/route";
 import { POST as generateRoute } from "@/app/api/projects/[id]/decompose/generate/route";
 import { loadForgeSkill } from "@/lib/forge";
+import { resetLlmProvider } from "@/lib/llm";
 
 const USER_A = { user: { id: "user-a", email: "a@acme.com", isAdmin: false } };
 const PROJECT_ID = "11111111-1111-1111-1111-111111111111";
@@ -223,6 +224,12 @@ function created(): Array<{ kind: string; name: string; version: number }> {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "sk-ant-test-key";
+  // `lib/pipeline/generate.ts` now goes through `lib/llm`'s provider-neutral facade;
+  // select the real anthropic adapter so it drives the SAME mocked
+  // `@/lib/anthropic` stream (above) rather than the raw factory (which throws
+  // when `LLM_PROVIDER` is unset).
+  process.env.LLM_PROVIDER = "anthropic";
+  resetLlmProvider();
   authMock.mockResolvedValue(USER_A);
   decompArtifacts = [];
   latestApproval = null;
