@@ -1,10 +1,8 @@
 import "server-only";
 
-import type Anthropic from "@anthropic-ai/sdk";
-
-import { classifyAnthropicError, streamMessage } from "@/lib/anthropic";
+import { classifyLlmError, getLlmProvider } from "@/lib/llm";
 import type { ActingUser } from "@/lib/usage";
-import { meterAnthropicUsage } from "@/lib/usage";
+import { meterLlmUsage } from "@/lib/usage";
 
 import type { ChatTurn } from "./messages";
 import { completeAssistantTurn, recordPartialAssistantTurn } from "./messages";
@@ -63,16 +61,6 @@ export const SSE_HEADERS: Readonly<Record<string, string>> = {
   "X-Accel-Buffering": "no",
 };
 
-/** Concatenate the text blocks of a final message (thinking blocks excluded). */
-function textOf(message: Anthropic.Messages.Message): string {
-  return message.content
-    .filter(
-      (block): block is Anthropic.Messages.TextBlock => block.type === "text",
-    )
-    .map((block) => block.text)
-    .join("");
-}
-
 /**
  * Stream one chat turn to the browser as SSE, persisting and metering the
  * assistant's turn on completion.
@@ -83,7 +71,8 @@ export function streamChatTurn(
   const { user, projectId, history, signal } = input;
   const encoder = new TextEncoder();
 
-  let stream: ReturnType<typeof streamMessage> | undefined;
+  let stream:
+    ReturnType<ReturnType<typeof getLlmProvider>["streamMessage"]> | undefined;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -110,28 +99,25 @@ export function streamChatTurn(
       signal?.addEventListener("abort", abortUpstream, { once: true });
 
       try {
-        stream = streamMessage(buildChatRequest(history));
+        stream = getLlmProvider().streamMessage(buildChatRequest(history));
 
         for await (const event of stream) {
-          if (
-            event.type === "content_block_delta" &&
-            event.delta.type === "text_delta"
-          ) {
-            partial += event.delta.text;
-            send("delta", { text: event.delta.text });
+          if (event.type === "text_delta") {
+            partial += event.text;
+            send("delta", { text: event.text });
           }
         }
 
         const message = await stream.finalMessage();
         // The final message is authoritative; the accumulated deltas are the
         // fallback (they are the same text).
-        const content = textOf(message) || partial;
+        const content = message.text || partial;
 
         // ONE write, only now that the generation completed.
         const turn = await completeAssistantTurn(projectId, content);
         // Chat tokens are metered per user (ADMIN-FR-02) — after a COMPLETED
         // generation, from the final message's own usage.
-        const metered = await meterAnthropicUsage(user, message, {
+        const metered = await meterLlmUsage(user, message.usage, {
           model: message.model,
           kind: CHAT_USAGE_KIND,
           requestId: message.id,
@@ -140,7 +126,7 @@ export function streamChatTurn(
         send("done", {
           turnId: turn.id,
           messageId: message.id,
-          stopReason: message.stop_reason,
+          stopReason: message.stopReason,
           usage: { totalTokens: metered.totalTokens },
         });
       } catch (err) {
@@ -153,7 +139,7 @@ export function streamChatTurn(
           // The client left mid-stream. There is no one to send an error to.
           return;
         }
-        const failure = classifyAnthropicError(err);
+        const failure = classifyLlmError(err);
         send("error", {
           code: failure.kind,
           message: failure.message,
