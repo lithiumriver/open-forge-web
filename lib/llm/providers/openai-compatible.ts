@@ -63,7 +63,15 @@ function toOpenAiMessages(
   return out;
 }
 
-/** Map OpenAI usage to the canonical TokenUsage (no cache concept upstream). */
+/**
+ * Map OpenAI usage to the canonical TokenUsage (no cache concept upstream).
+ *
+ * `usage` is undefined whenever the endpoint never emits a final usage
+ * chunk — some local runners silently ignore `stream_options.include_usage`
+ * (set below in `streamMessage`). Rather than crash, we record zero usage:
+ * a deliberate graceful-degradation choice so a non-conformant backend still
+ * completes the request, just without token accounting.
+ */
 function toTokenUsage(
   usage: { prompt_tokens?: number; completion_tokens?: number } | undefined,
 ): TokenUsage {
@@ -91,6 +99,18 @@ const STATUS_KIND: Record<number, ClaudeApiError["kind"]> = {
 
 function classifyOpenAiError(err: unknown): ClaudeApiError {
   if (err instanceof ClaudeApiError) return err;
+  // Connection/timeout errors carry `status === undefined` and would
+  // otherwise fall through to "unknown" (non-retryable) below. Check
+  // APIConnectionTimeoutError FIRST — it extends APIConnectionError, so the
+  // reverse order would misclassify timeouts as plain connection failures.
+  // Mirrors `classifyAnthropicError` in lib/anthropic/errors.ts, keeping both
+  // adapters' errors classified into the same ClaudeErrorKind set.
+  if (err instanceof OpenAI.APIConnectionTimeoutError) {
+    return new ClaudeApiError("timeout", err.message, { cause: err });
+  }
+  if (err instanceof OpenAI.APIConnectionError) {
+    return new ClaudeApiError("connection", err.message, { cause: err });
+  }
   if (err instanceof OpenAI.APIError) {
     const status = err.status as number | undefined;
     const kind =

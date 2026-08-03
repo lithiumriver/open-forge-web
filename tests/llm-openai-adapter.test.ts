@@ -7,7 +7,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // declarations from the factory throws a TDZ ReferenceError. The existing
 // `tests/llm-anthropic-adapter.test.ts` uses the same `vi.hoisted()` pattern
 // for its mock.
-const { createMock, FakeAPIError } = vi.hoisted(() => {
+const {
+  createMock,
+  FakeAPIError,
+  FakeAPIConnectionError,
+  FakeAPIConnectionTimeoutError,
+} = vi.hoisted(() => {
   const createMock = vi.fn();
   class FakeAPIError extends Error {
     status: number;
@@ -16,16 +21,40 @@ const { createMock, FakeAPIError } = vi.hoisted(() => {
       this.status = status;
     }
   }
-  return { createMock, FakeAPIError };
+  // Mirrors the real SDK's hierarchy: APIConnectionError carries no status,
+  // and APIConnectionTimeoutError extends it — so an implementation that
+  // checks the base class first would misclassify a timeout as a plain
+  // connection error.
+  class FakeAPIConnectionError extends Error {
+    status: undefined = undefined;
+  }
+  class FakeAPIConnectionTimeoutError extends FakeAPIConnectionError {}
+  return {
+    createMock,
+    FakeAPIError,
+    FakeAPIConnectionError,
+    FakeAPIConnectionTimeoutError,
+  };
 });
 vi.mock("openai", () => {
   class OpenAI {
     chat = { completions: { create: createMock } };
     constructor(_opts: unknown) {}
   }
-  // The adapter reads OpenAI.APIError for classification.
+  // The adapter reads OpenAI.APIError / APIConnectionError /
+  // APIConnectionTimeoutError for classification.
   (OpenAI as unknown as { APIError: unknown }).APIError = FakeAPIError;
-  return { default: OpenAI, APIError: FakeAPIError };
+  (OpenAI as unknown as { APIConnectionError: unknown }).APIConnectionError =
+    FakeAPIConnectionError;
+  (
+    OpenAI as unknown as { APIConnectionTimeoutError: unknown }
+  ).APIConnectionTimeoutError = FakeAPIConnectionTimeoutError;
+  return {
+    default: OpenAI,
+    APIError: FakeAPIError,
+    APIConnectionError: FakeAPIConnectionError,
+    APIConnectionTimeoutError: FakeAPIConnectionTimeoutError,
+  };
 });
 
 // Provide env so serverEnv getters resolve.
@@ -124,6 +153,33 @@ describe("openAiCompatibleProvider", () => {
     });
     await expect(stream.finalMessage()).rejects.toMatchObject({
       kind: "rate_limit",
+      retryable: true,
+    });
+  });
+
+  it("classifies an APIConnectionError as connection (retryable)", async () => {
+    createMock.mockRejectedValue(new FakeAPIConnectionError("fetch failed"));
+    const stream = openAiCompatibleProvider.streamMessage({
+      messages: [{ role: "user", content: "hi" }],
+    });
+    await expect(stream.finalMessage()).rejects.toMatchObject({
+      kind: "connection",
+      retryable: true,
+    });
+  });
+
+  it("classifies an APIConnectionTimeoutError as timeout (retryable), not connection", async () => {
+    // APIConnectionTimeoutError extends APIConnectionError, so a
+    // wrong-order classifier (base class checked first) would misreport
+    // this as "connection" — assert the exact kind to catch that.
+    createMock.mockRejectedValue(
+      new FakeAPIConnectionTimeoutError("timed out"),
+    );
+    const stream = openAiCompatibleProvider.streamMessage({
+      messages: [{ role: "user", content: "hi" }],
+    });
+    await expect(stream.finalMessage()).rejects.toMatchObject({
+      kind: "timeout",
       retryable: true,
     });
   });
