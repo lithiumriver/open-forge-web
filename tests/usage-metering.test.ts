@@ -242,6 +242,33 @@ describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
       kind: "chat",
     });
   });
+
+  it("meterLlmUsage records usage from a neutral LlmMessage", async () => {
+    // Arrange a fake acting user + an LlmMessage-shaped source; reuse this file's
+    // existing prisma mock / spy for `usage.create`.
+    const message = {
+      id: "msg_9",
+      model: "test-model",
+      stopReason: "stop",
+      text: "hi",
+      usage: {
+        inputTokens: 5,
+        outputTokens: 3,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        thinkingTokens: null,
+        totalInputTokens: 5,
+        totalTokens: 8,
+      },
+    };
+    const { meterLlmUsage } = await import("@/lib/usage");
+    const rec = await meterLlmUsage({ id: "u1" }, message.usage, {
+      model: message.model,
+      kind: "chat",
+      requestId: message.id,
+    });
+    expect(rec.totalTokens).toBe(8);
+  });
 });
 
 describe("aggregation — sums, boundaries, and per-user scoping", () => {
