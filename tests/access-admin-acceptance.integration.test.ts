@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  * Prisma queries, migrations, and aggregation SQL are exercised end-to-end:
  *
  *   #2  A simulated completed Anthropic response, run through the real
- *       `meterAnthropicUsage` seam, writes a `usage` row attributed to THAT
+ *       `meterLlmUsage` seam, writes a `usage` row attributed to THAT
  *       user (matching token counts) and never to another user.
  *   #3  A seeded user over their aggregated period usage is hard-blocked by
  *       `assertWithinLimit`; the admin `setUserLimit` setter changes the cap
@@ -125,8 +125,7 @@ describe.skipIf(!enabled)(
 
     it("§7 #2 — a completed Anthropic response is metered to THAT user, not another", async () => {
       const { prisma } = await import("@/lib/db");
-      const { meterAnthropicUsage, getUsageForUser } =
-        await import("@/lib/usage");
+      const { meterLlmUsage, getUsageForUser } = await import("@/lib/usage");
 
       const stamp = Date.now();
       const acting = await prisma.user.create({
@@ -153,7 +152,7 @@ describe.skipIf(!enabled)(
         },
       };
 
-      const row = await meterAnthropicUsage(
+      const row = await meterLlmUsage(
         { id: acting.id },
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         response as any,

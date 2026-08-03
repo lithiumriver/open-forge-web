@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  *
  * The three feature §6 key scenarios are asserted EXPLICITLY as acceptance
  * checks, and exercise the REAL wiring (the actual `middleware.ts` export, the
- * real `lib/session` guards, the real `meterAnthropicUsage`/`recordUsage`
+ * real `lib/session` guards, the real `meterLlmUsage`/`recordUsage`
  * seam, the real `assertWithinLimit` guard, and the real admin route handlers):
  *
  *   1. Unauthenticated access is blocked (Acceptance #1, SP-03).
@@ -190,7 +190,7 @@ import {
   requireAdmin,
   requireUser,
 } from "@/lib/session";
-import { meterAnthropicUsage } from "@/lib/usage";
+import { meterLlmUsage } from "@/lib/usage";
 import { getUsageForUser } from "@/lib/usage";
 import {
   UsageLimitExceededError,
@@ -345,7 +345,7 @@ describe("Acceptance #2 — a completed Anthropic call attributes token usage to
 
   it("writes ONE usage row for the acting user with token counts matching the Anthropic-reported usage", async () => {
     const actingUser = { id: "user-acting", isAdmin: false };
-    const row = await meterAnthropicUsage(
+    const row = await meterLlmUsage(
       actingUser,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       anthropicResponse as any,
@@ -371,12 +371,12 @@ describe("Acceptance #2 — a completed Anthropic call attributes token usage to
     const other = { id: "user-other", isAdmin: false };
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await meterAnthropicUsage(acting, anthropicResponse as any, {
+    await meterLlmUsage(acting, anthropicResponse as any, {
       model: "claude-opus-4-8",
       kind: "chat",
     });
     // A completely different call for a different user.
-    await meterAnthropicUsage(
+    await meterLlmUsage(
       other,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { usage: { input_tokens: 5, output_tokens: 1 } } as any,

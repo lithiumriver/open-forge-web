@@ -36,12 +36,14 @@ CI runs **`lint` + `format:check` + `typecheck` + `build`**, plus tests with `RU
 
 ## Environment
 
-Server-only env via `lib/env.ts` (lazy getters — validated on first access, not import). Copy `.env.example` → `.env` (gitignored). Required: `ANTHROPIC_API_KEY`, `DATABASE_URL`, `AUTH_SECRET`. **SSO is selectable** — set at least one provider's vars (`AUTH_GOOGLE_*`, `AUTH_MICROSOFT_ENTRA_ID_*`, `AUTH_GITHUB_*`, or `AUTH_OIDC_*`); `lib/auth-providers.ts` enables each provider only when its vars are present, so all are optional. `AUTH_ALLOWED_EMAIL_DOMAINS` is **fail-closed in production** (unset in prod → all sign-ins refused; see `evaluateSignIn`). `npm run build` needs `AUTH_SECRET` (+ DB + Anthropic) placeholders because the root layout is session-aware; provider vars are not needed at build.
+Server-only env via `lib/env.ts` (lazy getters — validated on first access, not import). Copy `.env.example` → `.env` (gitignored). Required: `ANTHROPIC_API_KEY`, `DATABASE_URL`, `AUTH_SECRET`, `LLM_PROVIDER`. **SSO is selectable** — set at least one provider's vars (`AUTH_GOOGLE_*`, `AUTH_MICROSOFT_ENTRA_ID_*`, `AUTH_GITHUB_*`, or `AUTH_OIDC_*`); `lib/auth-providers.ts` enables each provider only when its vars are present, so all are optional. `AUTH_ALLOWED_EMAIL_DOMAINS` is **fail-closed in production** (unset in prod → all sign-ins refused; see `evaluateSignIn`). `npm run build` needs `AUTH_SECRET` (+ DB + Anthropic + `LLM_PROVIDER`) placeholders because the root layout is session-aware; provider vars are not needed at build. When `LLM_PROVIDER=openai-compatible`, also set `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`.
+
+**Pluggable model backend:** `LLM_PROVIDER` selects `anthropic` or `openai-compatible` (any OpenAI `/chat/completions` endpoint, local or cloud). Non-Anthropic backends do not support prompt caching / thinking / effort — those config fields are ignored.
 
 ## Architecture & conventions
 
-- **`lib/<domain>/` pairs with `app/api/...` routes.** Domains: `anthropic` (Messages client — the ONLY place the SDK/key lives, server-only), `forge` (verbatim skill-prompt loaders), `prd`, `pipeline` (decompose), `projects` (artifacts, audit, state-machine, resume, export, ownership), `usage` + `limits`, `auth`.
-- **Streaming:** SSE Route Handlers (`runtime="nodejs"`, `force-dynamic`); reuse the `create-streaming-route` and `implement-approval-checkpoint` skill patterns. Never call Anthropic or touch secrets from client components.
+- **`lib/<domain>/` pairs with `app/api/...` routes.** Domains: `llm` (provider-neutral façade + factory, with `anthropic` and `openai-compatible` adapters under `lib/llm/providers/` — the ONLY places an SDK/key lives, server-only), `forge` (verbatim skill-prompt loaders), `prd`, `pipeline` (decompose), `projects` (artifacts, audit, state-machine, resume, export, ownership), `usage` + `limits`, `auth`.
+- **Streaming:** SSE Route Handlers (`runtime="nodejs"`, `force-dynamic`); reuse the `create-streaming-route` and `implement-approval-checkpoint` skill patterns. Never call an LLM provider or touch secrets from client components.
 - **Project lifecycle:** `draft → prd_ready → (decomposed)`. Terminal deliverable = approved PRD or approved decomposition. Approvals are transactional and write an `artifact_approved` audit row.
 - Strict TypeScript; SDK/Prisma types reused, not redefined. Approval gates are version-strict (editing an approved artifact re-locks).
 

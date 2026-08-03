@@ -134,7 +134,7 @@ import {
   getUsageForAllUsers,
   getUsageForUser,
   getUsageTotals,
-  meterAnthropicUsage,
+  meterLlmUsage,
   normalizeUsage,
   recordUsage,
   windowForPeriod,
@@ -197,7 +197,7 @@ describe("recordUsage — field mapping", () => {
   });
 });
 
-describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
+describe("normalizeUsage / meterLlmUsage — the route seam", () => {
   const rawUsage = {
     input_tokens: 100,
     output_tokens: 20,
@@ -239,10 +239,10 @@ describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
     });
   });
 
-  it("meterAnthropicUsage attributes a response's usage to the acting user", async () => {
+  it("meterLlmUsage attributes a response's usage to the acting user", async () => {
     const user = { id: "user-a", isAdmin: false };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await meterAnthropicUsage(user, { usage: rawUsage } as any, {
+    await meterLlmUsage(user, { usage: rawUsage } as any, {
       model: "claude-opus-4-8",
       kind: "chat",
     });

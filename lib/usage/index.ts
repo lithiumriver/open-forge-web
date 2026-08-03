@@ -11,7 +11,6 @@ import "server-only";
 export {
   recordUsage,
   meterLlmUsage,
-  meterAnthropicUsage, // deprecated alias
   normalizeUsage,
   type RecordUsageInput,
   type MeterOptions,

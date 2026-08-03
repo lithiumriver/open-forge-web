@@ -133,6 +133,3 @@ export async function meterLlmUsage(
     requestId: options.requestId,
   });
 }
-
-/** @deprecated use meterLlmUsage. Kept until all call sites migrate. */
-export const meterAnthropicUsage = meterLlmUsage;
