@@ -147,6 +147,37 @@ export const serverEnv = {
       .map((d) => d.trim().toLowerCase())
       .filter((d) => d.length > 0);
   },
+
+  // ---------------------------------------------------------------------------
+  // LLM Provider Selection — pluggable backend (Anthropic vs OpenAI-compatible)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Which LLM backend to use. REQUIRED and always explicit — there is no
+   * default. `anthropic` uses the Anthropic Messages API; `openai-compatible`
+   * uses any OpenAI `/chat/completions` endpoint (local or cloud).
+   */
+  get LLM_PROVIDER(): "anthropic" | "openai-compatible" {
+    const value = required("LLM_PROVIDER");
+    if (value !== "anthropic" && value !== "openai-compatible") {
+      throw new Error(
+        `LLM_PROVIDER must be "anthropic" or "openai-compatible" (got "${value}").`,
+      );
+    }
+    return value;
+  },
+  /** Base URL for the OpenAI-compatible endpoint, e.g. http://localhost:11434/v1. */
+  get OPENAI_BASE_URL(): string {
+    return required("OPENAI_BASE_URL");
+  },
+  /** API key for the OpenAI-compatible endpoint. A dummy value (e.g. "ollama") is fine for local servers. */
+  get OPENAI_API_KEY(): string {
+    return required("OPENAI_API_KEY");
+  },
+  /** Model id served by the OpenAI-compatible endpoint, e.g. "llama3.1:70b". */
+  get OPENAI_MODEL(): string {
+    return required("OPENAI_MODEL");
+  },
 } as const;
 
 export type ServerEnv = typeof serverEnv;
