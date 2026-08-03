@@ -1,0 +1,375 @@
+// Forge Web — base Prisma schema (Foundation, Phase 2).
+//
+// BOUNDARY: This file intentionally contains ONLY the generator and the
+// PostgreSQL datasource. Domain models live in later features and are added by
+// their owning agents via migrations:
+//   - `users`, `usage`                  -> auth-admin-engineer
+//   - `projects`, `artifacts`, `audit`  -> projects-persistence-engineer
+// Do NOT add domain models here.
+//
+// The datasource URL is supplied at runtime via `prisma.config.ts`
+// (reads `DATABASE_URL` from the environment).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+// Access & Admin — Phase 1 (auth-admin-engineer)
+// -----------------------------------------------------------------------------
+// The `users` table maps a Google SSO identity (verified email) to an
+// application user record. Auth uses the JWT session strategy (see lib/auth.ts),
+// so NO Auth.js adapter tables (Account/Session/VerificationToken) are needed —
+// the SSO identity is upserted here in the `jwt` callback.
+//
+// Admin role (Open Q#2): a simple `isAdmin` boolean. The first admin is promoted
+// out-of-band (SQL/seed); the admin dashboard (frontend-engineer) gates on it.
+//
+// BOUNDARY: the `usage` table is Phase 2 — do NOT add it here.
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique
+  name      String?
+  image     String?
+  isAdmin   Boolean  @default(false)
+
+  // Access & Admin — Phase 3 (ADMIN-FR-03). Admin-configurable per-user usage
+  // cap: the maximum number of *total tokens* the user may consume within the
+  // limit period (see lib/limits.ts `LIMIT_PERIOD` — calendar-month-to-date,
+  // UTC). NULL = no limit (unlimited). Enforced as a HARD BLOCK on new AI calls
+  // when at/over the cap (Open Q#1 policy, Q#3 hard-block). The period lives as a
+  // single documented constant in lib/limits.ts so it can change without a
+  // schema change.
+  monthlyTokenLimit Int? @map("monthly_token_limit")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  usage    Usage[]
+  projects Project[]
+  // Rows this user ACTED on (Audit.userId is the actor, not the owner). See the
+  // Audit model for why this FK is NOT a cascade.
+  auditEntries Audit[]
+
+  @@map("users")
+}
+
+// -----------------------------------------------------------------------------
+// Projects & State — Phase 1 (projects-persistence-engineer)
+// -----------------------------------------------------------------------------
+// The `projects` table is the lifecycle backbone: one row per user-owned project,
+// carrying its position in the state machine (see lib/projects/state-machine.ts,
+// the single source of truth for legal transitions). Artifacts are Phase 2 and the
+// append-only `audit` log is Phase 3 — both below.
+//
+// `status` is the project lifecycle state (Product Vision §10). Errors are a
+// NON-TERMINAL overlay on the current state, not a separate state: `errorMessage`
+// holds the last error to surface for retry while `status` stays put (cleared to
+// NULL on the next successful transition).
+enum ProjectStatus {
+  draft
+  prd_ready
+  decomposed
+  agents_ready
+  building
+  build_paused
+  pr_open
+  complete
+
+  @@map("project_status")
+}
+
+model Project {
+  id     String @id @default(uuid()) @db.Uuid
+  // Owning user. Every project access is scoped to this user; deleting the user
+  // cascades to their projects.
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title  String
+  status ProjectStatus @default(draft)
+
+  // Non-terminal error overlay for the current state (Vision §10). NULL = no
+  // pending error. Retrying/advancing the project clears it.
+  errorMessage String? @map("error_message")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  artifacts Artifact[]
+  audit     Audit[]
+  messages  Message[]
+
+  @@index([userId])
+  @@map("projects")
+}
+
+// -----------------------------------------------------------------------------
+// PRD Chat — Phase 1 (conversational-flow-engineer)
+// -----------------------------------------------------------------------------
+// The `messages` table is the persisted CHAT THREAD of a project: the multi-turn
+// conversation that drives the clarifying-question loop (PRD-FR-01/02). One row
+// per turn, replayed in `created_at` order as the Messages API `messages` array
+// on every `POST /api/chat` request (the `forge-build-prd` skill is the system
+// prompt and is NOT stored here — it is loaded verbatim from lib/forge).
+//
+// Turns carry NO `user_id`: like artifacts and audit rows, ownership is DERIVED
+// from the owning project — every read/write resolves the project scoped to the
+// acting user first (`assertOwnedProject`), so a foreign thread 404s.
+//
+// STREAM RECOVERY (feature §6 scenario #5 — "a dropped chat stream recovers
+// without corrupting the thread"). Two columns make a dropped stream safe:
+//
+//   - `complete` — an assistant turn is written ONCE, at the END of the stream.
+//     A stream that completes writes `complete = true`; a stream that is aborted
+//     (client disconnect) or fails mid-flight writes the partial text with
+//     `complete = false` (or nothing at all, when no text had arrived). Only
+//     COMPLETE turns are replayed into the model's context, so a half-written
+//     assistant turn can never corrupt the conversation — and because the write
+//     happens once, at the end, there is no half-written row to reconcile.
+//     An incomplete turn is a UI artifact ("this stream dropped; here is what
+//     arrived"), and the next turn PRUNES it — the retry replaces the partial.
+//
+//   - `client_turn_id` — an optional idempotency key supplied by the browser.
+//     Unique per project, so retrying a dropped turn with the same id REUSES the
+//     existing user turn instead of appending a duplicate one.
+enum MessageRole {
+  user
+  assistant
+
+  @@map("message_role")
+}
+
+model Message {
+  // uuid v7 (TIME-ORDERED, unlike the v4 ids elsewhere): it makes
+  // `ORDER BY created_at, id` a total order, so two turns written inside the
+  // same millisecond still reload in the order they were written. Prisma
+  // generates the id client-side, so this is not a schema/SQL change.
+  id        String  @id @default(uuid(7)) @db.Uuid
+  // Owning project (ownership derived from it). Deleting the project cascades.
+  projectId String  @map("project_id") @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  role    MessageRole
+  // The turn's text. TEXT: a PRD-sized assistant turn does not fit in a varchar.
+  content String      @db.Text
+
+  // False ONLY on the partial remains of a dropped/failed assistant stream.
+  // Incomplete turns are never replayed into the prompt and are pruned by the
+  // next turn (see the stream-recovery note above).
+  complete Boolean @default(true)
+
+  // Browser-supplied idempotency key: a retried turn reuses its user row.
+  clientTurnId String? @map("client_turn_id") @db.Uuid
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // The only query the thread makes: one project's turns, in order.
+  @@index([projectId, createdAt])
+  // Idempotency guard for retried turns (NULLs are not compared in Postgres).
+  @@unique([projectId, clientTurnId])
+  @@map("messages")
+}
+
+// -----------------------------------------------------------------------------
+// Projects & State — Phase 2 (projects-persistence-engineer)
+// -----------------------------------------------------------------------------
+// The `artifacts` table stores the generated Markdown documents that make up a
+// project: its PRD, product vision, per-feature docs, and agent definitions.
+// Bodies are DB TEXT columns (feature Open Q#3: DB text in v1; the DB is the
+// source of truth, Open Q#1).
+//
+// VERSIONING (Open Q#2 — "keep prior versions so edits/regenerations are
+// recoverable"). The table is APPEND-ONLY: a save never overwrites a body, it
+// inserts a NEW ROW with `version` = previous + 1. A *logical* artifact is the
+// triple (project_id, kind, name); its rows are that artifact's version history.
+//
+// Two structures make both access paths a single indexed query:
+//   - `is_current` — exactly one row per logical artifact carries `true` (the
+//     newest version). "List the project's current artifacts" (the resume hot
+//     path) is therefore `WHERE project_id = ? AND is_current` — one index scan,
+//     with no per-artifact MAX(version) subquery or DISTINCT ON. Flipping the
+//     previous row's flag and inserting the new one happens in ONE transaction
+//     (see lib/projects/artifacts.ts `saveArtifact`), so the flag cannot drift.
+//   - `@@unique([projectId, kind, name, version])` — a version-integrity guard.
+//     It makes a version number unique per logical artifact, so two concurrent
+//     saves cannot both claim version N: one insert loses with P2002 and is
+//     retried against the new head. It also serves the history query
+//     (`WHERE project_id/kind/name ORDER BY version DESC`) as its prefix.
+//
+// `name` is a slug distinguishing the many `feature`/`agent` artifacts of one
+// project. The singleton kinds use a canonical slug (`prd`, `product-vision`) so
+// the same (kind, name) addressing works uniformly — see lib/projects/artifacts.ts.
+enum ArtifactKind {
+  prd
+  vision
+  feature
+  agent
+
+  @@map("artifact_kind")
+}
+
+model Artifact {
+  id        String  @id @default(uuid()) @db.Uuid
+  // Owning project. Ownership (and therefore per-user scoping) is derived from
+  // the project: every artifact read/write resolves the project scoped to the
+  // acting `userId` first. Deleting the project cascades to its artifacts.
+  projectId String  @map("project_id") @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  kind ArtifactKind
+  // Slug identifying WHICH artifact of this kind (e.g. the feature "projects-state",
+  // the agent "frontend-engineer"). Canonical for singletons: "prd", "product-vision".
+  name String
+
+  // The Markdown document itself (Open Q#3: DB text column in v1).
+  body String @db.Text
+
+  // 1-based, monotonically increasing per (projectId, kind, name). Never reused.
+  version Int
+  // True on exactly ONE row per logical artifact: the newest version.
+  isCurrent Boolean @default(true) @map("is_current")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Version integrity + the history query's covering prefix.
+  @@unique([projectId, kind, name, version])
+  // The resume/list hot path: a project's current artifacts.
+  @@index([projectId, isCurrent])
+  @@map("artifacts")
+}
+
+// -----------------------------------------------------------------------------
+// Access & Admin — Phase 2 (auth-admin-engineer)
+// -----------------------------------------------------------------------------
+// The `usage` table records per-request Anthropic token usage (ADMIN-FR-02),
+// keyed by the acting user, so admins can see period-to-date consumption on the
+// single shared company key. Each row mirrors `TokenUsage` from
+// `lib/anthropic/usage.ts` field-for-field so nothing the SDK reports is lost;
+// the derived totals (`totalInputTokens`, `totalTokens`) are stored so that
+// aggregation can `SUM` directly over indexed columns without recomputation.
+//
+// BOUNDARY: no limit/cap fields here — enforcement is Phase 3.
+model Usage {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Token counts — mirror TokenUsage (lib/anthropic/usage.ts) exactly.
+  inputTokens              Int  @map("input_tokens")
+  outputTokens             Int  @map("output_tokens")
+  cacheReadInputTokens     Int  @map("cache_read_input_tokens")
+  cacheCreationInputTokens Int  @map("cache_creation_input_tokens")
+  // Nullable: the model does not always report a thinking-token breakdown.
+  thinkingTokens           Int? @map("thinking_tokens")
+  totalInputTokens         Int  @map("total_input_tokens")
+  totalTokens              Int  @map("total_tokens")
+
+  // Which model produced the call, plus optional provenance/labels.
+  model     String
+  // Call-type label (e.g. "chat", "artifact") for per-feature breakdowns.
+  kind      String?
+  // Anthropic response id, for tracing back to a specific request.
+  requestId String?  @map("request_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@map("usage")
+}
+
+// -----------------------------------------------------------------------------
+// Projects & State — Phase 3 (projects-persistence-engineer)
+// -----------------------------------------------------------------------------
+// The `audit` table answers SP-06 / PROJ-FR-04: "who approved what, when, on this
+// project". It is the SEAM every other feature records approvals through — PRD
+// Chat, the decomposition pipeline and the orchestrated build all call
+// `recordAudit` (lib/projects/audit.ts); the Forge `implement-approval-checkpoint`
+// pattern expects an audit write on EVERY approval.
+//
+// APPEND-ONLY. Nothing in the application ever UPDATEs or DELETEs a row here:
+// `lib/projects/audit.ts` exposes exactly one writer (`recordAudit` -> INSERT) and
+// one reader (`listAudit`). A trail that can be rewritten is not a trail.
+//
+// SP-07 (never persist secrets): `details` is a JSONB column holding only WHAT was
+// acted on — an artifact's kind/name/version, a status from/to. The writer types
+// `details` per action (a closed map, not a free-form blob) and additionally
+// REJECTS secret-looking keys at runtime, so no token/key/password can be smuggled
+// into the trail.
+//
+// FK semantics — deliberately asymmetric:
+//   - `project_id` ON DELETE CASCADE. The trail is scoped to the life of its
+//     project: deleting a project (the user's own explicit act) takes its audit
+//     rows with it, exactly as it takes its artifacts. This also means a
+//     `project_deleted` row would delete itself — see lib/projects/audit.ts.
+//   - `user_id` (the ACTOR) ON DELETE NO ACTION — NOT a cascade, on purpose. An
+//     account deletion must never SILENTLY shred an audit trail; the DB refuses
+//     instead. VERIFIED behaviour (postgres:17): `DELETE FROM users` ABORTS with a
+//     FK violation while ANY audit row names that user as actor — including rows on
+//     the user's OWN project, because Postgres fires this NO ACTION check on `users`
+//     BEFORE the cascade queued from `projects` reaches `audit`. So deleting a user
+//     is a two-step, deliberate act: delete their projects (which cascades those
+//     projects' artifacts AND audit rows), THEN the user. A trail can therefore only
+//     ever disappear as part of an EXPLICIT project deletion, never as a side effect
+//     of removing an account.
+//     CONSEQUENCE for auth-admin-engineer: a future "delete account" flow must
+//     delete the user's projects first. (`users` -> `projects` is still ON DELETE
+//     CASCADE; it is simply unreachable while an audit trail exists.)
+enum AuditAction {
+  // Lifecycle.
+  project_created
+  project_deleted
+  status_changed
+  // Artifacts.
+  artifact_saved
+  artifact_approved
+  export_downloaded
+  // Orchestrated build (build-orchestration-engineer) — the approval checkpoints
+  // that gate a build action. Declared now so that feature records through this
+  // same seam without a schema change.
+  build_action_approved
+  build_action_denied
+
+  @@map("audit_action")
+}
+
+model Audit {
+  id String @id @default(uuid()) @db.Uuid
+
+  // The project the action happened ON. The trail is read per-project; ownership
+  // (and therefore per-user scoping of reads) is derived from this project, the
+  // same way artifacts derive theirs.
+  projectId String  @map("project_id") @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // The ACTOR — who did it (SP-06). Not necessarily the project's owner.
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  // WHAT they did. An enum, not a string: callers cannot invent unstructured
+  // actions, and the audit-log UI can render a closed set.
+  action AuditAction
+
+  // WHAT it was done to — structured, never secret (SP-07). e.g.
+  //   status_changed  -> { "from": "draft", "to": "prd_ready" }
+  //   artifact_saved  -> { "kind": "prd", "name": "prd", "version": 2 }
+  details Json? @db.JsonB
+
+  // WHEN. There is no `updated_at`: rows are never updated.
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // The audit-log view's only query: one project's trail, in time order.
+  @@index([projectId, createdAt])
+  // "What has this actor done" (admin/forensic reads).
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit")
+}

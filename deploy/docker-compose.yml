@@ -1,0 +1,119 @@
+# Forge Web — single-VPS deployment (docker compose).
+#
+# Services: db (Postgres) → migrate (one-shot prisma migrate deploy) → app
+# (Next.js standalone) → caddy (reverse proxy + automatic HTTPS).
+#
+# Run from this directory:  docker compose up -d --build
+# Config comes from ./.env  (copy from ./env.example — NEVER commit the real one).
+# Only Caddy publishes host ports (80/443); app + db stay on the internal network.
+
+name: forge-web
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: forge_web
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forge -d forge_web"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  # One-shot: apply migrations, then exit 0. The `deps` build stage has the
+  # prisma CLI + schema + migrations (the standalone runtime image does not).
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: deps
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://forge:${POSTGRES_PASSWORD}@db:5432/forge_web?schema=public
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [internal]
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      # DB points at the compose `db` service.
+      DATABASE_URL: postgresql://forge:${POSTGRES_PASSWORD}@db:5432/forge_web?schema=public
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      # NextAuth v5 — absolute origin so OIDC callback URLs resolve behind Caddy.
+      AUTH_URL: https://${DOMAIN:?set DOMAIN in .env}
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env}
+      # Selectable SSO providers — all optional; set at least one in .env.
+      # A provider is enabled only when its id + secret (+ issuer for OIDC) are
+      # present. See deploy/env.example for the full list and setup notes.
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_MICROSOFT_ENTRA_ID_ID: ${AUTH_MICROSOFT_ENTRA_ID_ID:-}
+      AUTH_MICROSOFT_ENTRA_ID_SECRET: ${AUTH_MICROSOFT_ENTRA_ID_SECRET:-}
+      # Microsoft issuer optional: set → single-tenant lock; unset → multi-tenant.
+      AUTH_MICROSOFT_ENTRA_ID_ISSUER: ${AUTH_MICROSOFT_ENTRA_ID_ISSUER:-}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_OIDC_ID: ${AUTH_OIDC_ID:-}
+      AUTH_OIDC_SECRET: ${AUTH_OIDC_SECRET:-}
+      AUTH_OIDC_ISSUER: ${AUTH_OIDC_ISSUER:-}
+      AUTH_OIDC_NAME: ${AUTH_OIDC_NAME:-}
+      # Sign-in allow-list — the app is FAIL-CLOSED in production (unset in prod
+      # refuses all sign-ins). Strongly recommended for arbitrary-account providers.
+      AUTH_ALLOWED_EMAIL_DOMAINS: ${AUTH_ALLOWED_EMAIL_DOMAINS:-}
+      # Optional cost guardrail (empty = unlimited by default).
+      DEFAULT_MONTHLY_TOKEN_LIMIT: ${DEFAULT_MONTHLY_TOKEN_LIMIT:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # 127.0.0.1 (not localhost): the Next standalone server binds IPv4
+      # 0.0.0.0 only, and `localhost` can resolve to IPv6 ::1 in the container.
+      test:
+        ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      # Email for Let's Encrypt expiry notices (optional but recommended).
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [internal]
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

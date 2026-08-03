@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+
+    # Foundation §7 #2: the migration test (tests/foundation-db.integration.test.ts,
+    # gated on RUN_DB_TESTS) applies the Prisma tooling against this fresh
+    # Postgres and connects via lib/db. Domain tables are OUT of Foundation scope.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: foundationtest
+          POSTGRES_DB: forge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:foundationtest@localhost:5432/forge_test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # `npm ci` runs the `postinstall` hook, which generates the Prisma client.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Runs the full suite. RUN_DB_TESTS=1 enables the live-DB migration test
+      # against the Postgres service container above (Foundation §7 #2).
+      - name: Test
+        run: npm test
+        env:
+          RUN_DB_TESTS: "1"
+
+      # Acceptance #1 — the app builds.
+      - name: Build
+        run: npm run build
+
+      # Acceptance #3 / SP-01 — builds with a sentinel key and asserts it never
+      # lands in .next/static/**. Self-contained (owns its own build + sentinel).
+      - name: Bundle key-leak test
+        run: npx vitest run tests/foundation-bundle.integration.test.ts
+        env:
+          RUN_BUILD_TEST: "1"

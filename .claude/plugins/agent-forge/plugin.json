@@ -1,0 +1,24 @@
+{
+  "name": "agent-forge",
+  "version": "1.0.0",
+  "description": "Custom Claude Code agent team for prd-assistant",
+  "agents": [
+    "agents/project-orchestrator.md",
+    "agents/project-architect.md",
+    "agents/anthropic-integration-engineer.md",
+    "agents/auth-admin-engineer.md",
+    "agents/projects-persistence-engineer.md",
+    "agents/conversational-flow-engineer.md",
+    "agents/frontend-engineer.md",
+    "agents/qa-test-engineer.md"
+  ],
+  "skills": [
+    "skills/forge-build-prd",
+    "skills/forge-decompose-prd",
+    "skills/forge-build-feature-prd",
+    "skills/forge-build-agent-team",
+    "skills/create-migration",
+    "skills/create-streaming-route",
+    "skills/implement-approval-checkpoint"
+  ]
+}

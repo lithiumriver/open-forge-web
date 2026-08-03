@@ -1,0 +1,6 @@
+.next/
+node_modules/
+lib/generated/
+coverage/
+docs/
+*.md
