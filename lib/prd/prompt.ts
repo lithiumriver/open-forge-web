@@ -2,10 +2,10 @@ import "server-only";
 
 import type Anthropic from "@anthropic-ai/sdk";
 
-import type { MessageRequest } from "@/lib/anthropic";
 import type { ChatTurn } from "@/lib/chat";
 import { toMessageParams } from "@/lib/chat";
 import { loadForgeSkill, type ForgeSkillName } from "@/lib/forge";
+import type { LlmRequest } from "@/lib/llm";
 
 import { InvalidPrdError } from "./errors";
 import type { PrdSection } from "./sections";
@@ -98,7 +98,7 @@ export function coalesceMessages(
  */
 export function buildPrdGenerationRequest(
   history: readonly ChatTurn[],
-): MessageRequest {
+): LlmRequest {
   const conversation = toMessageParams(history);
   if (!conversation.some((message) => message.role === "user")) {
     throw new InvalidPrdError(
@@ -135,7 +135,7 @@ export interface SectionRegenerateInput {
  */
 export function buildSectionRegenerateRequest(
   input: SectionRegenerateInput,
-): MessageRequest {
+): LlmRequest {
   const { prd, section, instruction } = input;
 
   const steer = instruction?.trim()

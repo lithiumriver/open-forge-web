@@ -317,9 +317,10 @@ function chunked(doc: string, parts = 4): string[] {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "sk-ant-test-key";
-  // The chat route now goes through `lib/llm`'s provider-neutral facade; select
-  // the real anthropic adapter so it drives the SAME mocked `lib/anthropic`
-  // stream (below) that `lib/prd/generate.ts` still consumes directly.
+  // The chat AND generate/section routes now go through `lib/llm`'s
+  // provider-neutral facade; select the real anthropic adapter so it drives
+  // the SAME mocked `lib/anthropic` stream (above) rather than the raw
+  // factory (which throws when `LLM_PROVIDER` is unset).
   process.env.LLM_PROVIDER = "anthropic";
   resetLlmProvider();
   authMock.mockResolvedValue(USER_A);

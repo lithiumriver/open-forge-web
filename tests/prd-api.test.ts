@@ -73,6 +73,7 @@ import { POST as approveRoute } from "@/app/api/projects/[id]/prd/approve/route"
 import { POST as generateRoute } from "@/app/api/projects/[id]/prd/generate/route";
 import { POST as sectionRoute } from "@/app/api/projects/[id]/prd/sections/[number]/route";
 import { loadForgeSkill } from "@/lib/forge";
+import { resetLlmProvider } from "@/lib/llm";
 import { assertPrdApproved, PrdNotApprovedError } from "@/lib/prd";
 import { findSection, parseSections } from "@/lib/prd/sections";
 
@@ -242,6 +243,12 @@ function savedBody(): string | undefined {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "sk-ant-test-key";
+  // `lib/prd/generate.ts` now goes through `lib/llm`'s provider-neutral facade;
+  // select the real anthropic adapter so it drives the SAME mocked
+  // `@/lib/anthropic` stream (above) rather than the raw factory (which throws
+  // when `LLM_PROVIDER` is unset).
+  process.env.LLM_PROVIDER = "anthropic";
+  resetLlmProvider();
   authMock.mockResolvedValue(USER_A);
   currentPrd = null;
   latestApproval = null;

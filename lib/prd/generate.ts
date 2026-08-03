@@ -1,13 +1,7 @@
 import "server-only";
 
-import type Anthropic from "@anthropic-ai/sdk";
-
-import {
-  classifyAnthropicError,
-  streamMessage,
-  type MessageRequest,
-} from "@/lib/anthropic";
 import { listTurns, type ChatTurn } from "@/lib/chat";
+import { classifyLlmError, getLlmProvider, type LlmRequest } from "@/lib/llm";
 import {
   getCurrentArtifact,
   saveArtifact,
@@ -15,7 +9,7 @@ import {
 } from "@/lib/projects/artifacts";
 import { assertOwnedProject } from "@/lib/projects/ownership";
 import type { ActingUser } from "@/lib/usage";
-import { meterAnthropicUsage } from "@/lib/usage";
+import { meterLlmUsage } from "@/lib/usage";
 
 import { InvalidPrdError, PrdNotFoundError } from "./errors";
 import {
@@ -54,7 +48,7 @@ import {
  *
  * ## Metering
  *
- * `meterAnthropicUsage` runs on a COMPLETED generation, before the save — the tokens
+ * `meterLlmUsage` runs on a COMPLETED generation, before the save — the tokens
  * were spent whether or not the write that follows succeeds, and a user must not be
  * able to escape metering by making persistence fail.
  *
@@ -67,23 +61,13 @@ interface GenerationStreamInput {
   /** The acting user — usage is metered to them. */
   readonly user: ActingUser;
   /** The Messages request (verbatim skill as cached `system`). */
-  readonly request: MessageRequest;
+  readonly request: LlmRequest;
   /** `usage.kind` label for this generation. */
   readonly usageKind: string;
   /** Persist the completed text; its result is merged into the `done` frame. */
   readonly persist: (text: string) => Promise<Record<string, unknown>>;
   /** The request's abort signal — aborts the generation when the client leaves. */
   readonly signal?: AbortSignal | undefined;
-}
-
-/** Concatenate the text blocks of a final message (thinking blocks excluded). */
-function textOf(message: Anthropic.Messages.Message): string {
-  return message.content
-    .filter(
-      (block): block is Anthropic.Messages.TextBlock => block.type === "text",
-    )
-    .map((block) => block.text)
-    .join("");
 }
 
 /**
@@ -96,7 +80,8 @@ function streamGeneration(
   const { user, request, usageKind, persist, signal } = input;
   const encoder = new TextEncoder();
 
-  let stream: ReturnType<typeof streamMessage> | undefined;
+  let stream:
+    ReturnType<ReturnType<typeof getLlmProvider>["streamMessage"]> | undefined;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -122,24 +107,21 @@ function streamGeneration(
       signal?.addEventListener("abort", abortUpstream, { once: true });
 
       try {
-        stream = streamMessage(request);
+        stream = getLlmProvider().streamMessage(request);
 
         for await (const event of stream) {
-          if (
-            event.type === "content_block_delta" &&
-            event.delta.type === "text_delta"
-          ) {
-            partial += event.delta.text;
-            send("delta", { text: event.delta.text });
+          if (event.type === "text_delta") {
+            partial += event.text;
+            send("delta", { text: event.text });
           }
         }
 
         const message = await stream.finalMessage();
-        const content = textOf(message) || partial;
+        const content = message.text || partial;
 
         // Metered first: the tokens are spent regardless of what the write below
         // does. Only a COMPLETED generation gets here.
-        const metered = await meterAnthropicUsage(user, message, {
+        const metered = await meterLlmUsage(user, message.usage, {
           model: message.model,
           kind: usageKind,
           requestId: message.id,
@@ -150,7 +132,7 @@ function streamGeneration(
 
         send("done", {
           messageId: message.id,
-          stopReason: message.stop_reason,
+          stopReason: message.stopReason,
           usage: { totalTokens: metered.totalTokens },
           ...persisted,
         });
@@ -159,7 +141,7 @@ function streamGeneration(
         if (signal?.aborted) {
           return; // the client left; there is no one to send an error to
         }
-        const failure = classifyAnthropicError(err);
+        const failure = classifyLlmError(err);
         send("error", {
           code: failure.kind,
           message: failure.message,
