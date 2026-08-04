@@ -78,3 +78,8 @@ jobs:
         run: npx vitest run tests/foundation-bundle.integration.test.ts
         env:
           RUN_BUILD_TEST: "1"
+          # The test spawns its own `npm run build` (spreading process.env and
+          # overriding ANTHROPIC_API_KEY with a sentinel), so the build needs
+          # these inherited from the step env. DATABASE_URL comes from the job.
+          AUTH_SECRET: ci-placeholder-secret
+          LLM_PROVIDER: anthropic
