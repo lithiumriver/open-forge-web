@@ -29,12 +29,18 @@ export. That's the whole product. It authors documents; it does not build softwa
   monthly cap, so a shared API key stays bounded.
 - **Streaming** — responses stream token-by-token over SSE and survive reconnects.
 - **Export** — download generated artifacts.
+- **Pluggable model backend** — `LLM_PROVIDER` switches between the Anthropic
+  Messages API and any OpenAI-compatible `/chat/completions` endpoint (local
+  Ollama / LM Studio / vLLM, or a cloud provider). Non-Anthropic backends don't
+  support prompt caching, thinking, or effort — those settings are ignored.
 
 ## Tech stack
 
-Next.js 16 (App Router) · React 19 · TypeScript (strict) · Anthropic Messages API
-(`@anthropic-ai/sdk`) · Prisma 7 + PostgreSQL · Auth.js v5 (NextAuth) with JWT
-sessions · Docker + Caddy (automatic HTTPS) for single-VPS deploys.
+Next.js 16 (App Router) · React 19 · TypeScript (strict) · pluggable LLM backend
+(Anthropic Messages API via `@anthropic-ai/sdk`, or any OpenAI-compatible
+endpoint via `openai`, selected by `LLM_PROVIDER`) · Prisma 7 + PostgreSQL ·
+Auth.js v5 (NextAuth) with JWT sessions · Docker + Caddy (automatic HTTPS) for
+single-VPS deploys.
 
 ---
 

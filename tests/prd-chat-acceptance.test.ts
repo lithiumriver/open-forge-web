@@ -86,6 +86,7 @@ import { POST as approveRoute } from "@/app/api/projects/[id]/prd/approve/route"
 import { POST as generateRoute } from "@/app/api/projects/[id]/prd/generate/route";
 import { POST as sectionRoute } from "@/app/api/projects/[id]/prd/sections/[number]/route";
 import { toMessageParams, type ChatTurn } from "@/lib/chat/messages";
+import { resetLlmProvider } from "@/lib/llm";
 import { assertPrdApproved, PrdNotApprovedError } from "@/lib/prd";
 import {
   findSection,
@@ -316,6 +317,12 @@ function chunked(doc: string, parts = 4): string[] {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.ANTHROPIC_API_KEY = "sk-ant-test-key";
+  // The chat AND generate/section routes now go through `lib/llm`'s
+  // provider-neutral facade; select the real anthropic adapter so it drives
+  // the SAME mocked `lib/anthropic` stream (above) rather than the raw
+  // factory (which throws when `LLM_PROVIDER` is unset).
+  process.env.LLM_PROVIDER = "anthropic";
+  resetLlmProvider();
   authMock.mockResolvedValue(USER_A);
   currentPrd = null;
   latestApproval = null;

@@ -134,7 +134,7 @@ import {
   getUsageForAllUsers,
   getUsageForUser,
   getUsageTotals,
-  meterAnthropicUsage,
+  meterLlmUsage,
   normalizeUsage,
   recordUsage,
   windowForPeriod,
@@ -197,7 +197,7 @@ describe("recordUsage — field mapping", () => {
   });
 });
 
-describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
+describe("normalizeUsage / meterLlmUsage — the route seam", () => {
   const rawUsage = {
     input_tokens: 100,
     output_tokens: 20,
@@ -227,10 +227,22 @@ describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
     });
   });
 
-  it("meterAnthropicUsage attributes a response's usage to the acting user", async () => {
+  it("preserves a wrapped { usage: TokenUsage } unchanged (does not zero it via extractUsage)", () => {
+    // Regression guard for the hasUsageProp branch: a neutral TokenUsage
+    // nested under `.usage` (camelCase fields) must NOT be handed to
+    // `extractUsage`, which only understands the raw SDK's snake_case
+    // `Usage` shape and would silently zero every field.
+    const wrapped = { usage: usage({ totalTokens: 999, inputTokens: 321 }) };
+    expect(normalizeUsage(wrapped)).toMatchObject({
+      totalTokens: 999,
+      inputTokens: 321,
+    });
+  });
+
+  it("meterLlmUsage attributes a response's usage to the acting user", async () => {
     const user = { id: "user-a", isAdmin: false };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await meterAnthropicUsage(user, { usage: rawUsage } as any, {
+    await meterLlmUsage(user, { usage: rawUsage } as any, {
       model: "claude-opus-4-8",
       kind: "chat",
     });
@@ -241,6 +253,33 @@ describe("normalizeUsage / meterAnthropicUsage — the route seam", () => {
       model: "claude-opus-4-8",
       kind: "chat",
     });
+  });
+
+  it("meterLlmUsage records usage from a neutral LlmMessage", async () => {
+    // Arrange a fake acting user + an LlmMessage-shaped source; reuse this file's
+    // existing prisma mock / spy for `usage.create`.
+    const message = {
+      id: "msg_9",
+      model: "test-model",
+      stopReason: "stop",
+      text: "hi",
+      usage: {
+        inputTokens: 5,
+        outputTokens: 3,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        thinkingTokens: null,
+        totalInputTokens: 5,
+        totalTokens: 8,
+      },
+    };
+    const { meterLlmUsage } = await import("@/lib/usage");
+    const rec = await meterLlmUsage({ id: "u1" }, message.usage, {
+      model: message.model,
+      kind: "chat",
+      requestId: message.id,
+    });
+    expect(rec.totalTokens).toBe(8);
   });
 });
 

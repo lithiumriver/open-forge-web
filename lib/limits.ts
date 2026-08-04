@@ -115,7 +115,7 @@ export class UsageLimitExceededError extends Error {
  * const user = await requireUser();
  * await assertWithinLimit(user.id); // throws UsageLimitExceededError -> 429 if over
  * const res = await createMessage(req);
- * await meterAnthropicUsage(user, res, { model: req.model, kind: "chat" });
+ * await meterLlmUsage(user, res, { model: req.model, kind: "chat" });
  * ```
  */
 export async function assertWithinLimit(

@@ -47,13 +47,20 @@ vi.mock("@/lib/db", () => {
   };
 });
 
-// Mock ONLY the streaming seam — the rest of lib/anthropic (typed error handling,
-// usage extraction, prompt-cache config) stays real, so NF-05 classification is the
-// production code path.
+// Mock ONLY the provider's streaming seam — the rest of lib/llm (typed error
+// handling via classifyLlmError, which delegates to the real Anthropic
+// classifier) stays real, so NF-05 classification is the production code path.
 const sdk = vi.hoisted(() => ({ streamMessage: vi.fn() }));
-vi.mock("@/lib/anthropic", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/anthropic")>();
-  return { ...actual, streamMessage: sdk.streamMessage };
+vi.mock("@/lib/llm", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm")>();
+  return {
+    ...actual,
+    getLlmProvider: () => ({
+      id: "anthropic" as const,
+      streamMessage: sdk.streamMessage,
+      createMessage: vi.fn(),
+    }),
+  };
 });
 
 import { POST as chatRoute } from "@/app/api/chat/route";
@@ -82,24 +89,26 @@ const userTurnRow = {
   createdAt: new Date("2026-01-01T00:00:01Z"),
 };
 
+/** A neutral `LlmMessage` (shape produced by `lib/llm`'s provider adapters). */
 function finalMessage(text: string) {
   return {
     id: "msg_1",
-    type: "message",
-    role: "assistant",
     model: "claude-opus-4-8",
-    stop_reason: "end_turn",
-    content: [{ type: "text", text }],
+    stopReason: "end_turn",
+    text,
     usage: {
-      input_tokens: 120,
-      output_tokens: 30,
-      cache_read_input_tokens: 900,
-      cache_creation_input_tokens: 0,
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadInputTokens: 900,
+      cacheCreationInputTokens: 0,
+      thinkingTokens: null,
+      totalInputTokens: 1_020,
+      totalTokens: 1_050,
     },
   };
 }
 
-/** A mocked SDK MessageStream: async-iterable + `finalMessage()` + `abort()`. */
+/** A mocked `LlmStream`: async-iterable of `text_delta` events + `finalMessage()` + `abort()`. */
 function mockStream(chunks: string[], opts: { gate?: Promise<void> } = {}) {
   const abort = vi.fn();
   return {
@@ -111,11 +120,7 @@ function mockStream(chunks: string[], opts: { gate?: Promise<void> } = {}) {
         if (i === 1 && opts.gate) {
           await opts.gate;
         }
-        yield {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text },
-        };
+        yield { type: "text_delta" as const, text };
       }
     },
   };

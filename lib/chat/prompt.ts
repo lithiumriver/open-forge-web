@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { MessageRequest } from "@/lib/anthropic";
+import type { LlmRequest } from "@/lib/llm";
 import { loadForgeSkill, type ForgeSkillName } from "@/lib/forge";
 
 import type { ChatTurn } from "./messages";
@@ -48,7 +48,7 @@ export function chatSystemPrompt(): string {
  * prompt-cached `system`, and the project's persisted thread (complete turns only,
  * chronological, ending with the new user turn) as `messages`.
  */
-export function buildChatRequest(history: readonly ChatTurn[]): MessageRequest {
+export function buildChatRequest(history: readonly ChatTurn[]): LlmRequest {
   return {
     system: chatSystemPrompt(),
     messages: toMessageParams(history),
