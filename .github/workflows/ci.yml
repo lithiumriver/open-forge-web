@@ -61,9 +61,16 @@ jobs:
         env:
           RUN_DB_TESTS: "1"
 
-      # Acceptance #1 — the app builds.
+      # Acceptance #1 — the app builds. The root layout is session-aware, so
+      # `next build` evaluates server env while collecting pages. These are
+      # non-secret placeholders (env getters are lazy; values are never called
+      # at build). DATABASE_URL comes from the job-level env above.
       - name: Build
         run: npm run build
+        env:
+          AUTH_SECRET: ci-placeholder-secret
+          ANTHROPIC_API_KEY: sk-ant-placeholder
+          LLM_PROVIDER: anthropic
 
       # Acceptance #3 / SP-01 — builds with a sentinel key and asserts it never
       # lands in .next/static/**. Self-contained (owns its own build + sentinel).
